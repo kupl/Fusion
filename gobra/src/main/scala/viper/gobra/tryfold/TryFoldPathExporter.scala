@@ -44,6 +44,7 @@ object TryFoldPathExporter {
                    materializationDrops: Vector[TryFoldAnnotationCandidateBuilder.MaterializationDrop],
                    materializationStats: TryFoldAnnotationCandidateBuilder.MaterializationStats,
                    planning: TryFoldInsertionPlanner.PlanningResult,
+                   fusionPathSearchTiming: Option[TryFoldWorklistEngine.FusionPathSearchTiming],
                    gobraRender: Option[TryFoldGobraAnnotationBacktranslator.BatchRenderResult] = None,
                  ): Unit = {
     config.tryFoldPathOut.foreach { outputPath =>
@@ -70,6 +71,7 @@ object TryFoldPathExporter {
         materializationStats = materializationStats,
         planning = planning,
         gobraRender = gobraRender,
+        fusionPathSearchTiming = fusionPathSearchTiming,
       )
       val parent = outputPath.getParent
       if (parent != null) {
@@ -91,6 +93,7 @@ object TryFoldPathExporter {
                                               materializationDrops: Vector[TryFoldAnnotationCandidateBuilder.MaterializationDrop],
                                               materializationStats: TryFoldAnnotationCandidateBuilder.MaterializationStats,
                                               planning: TryFoldInsertionPlanner.PlanningResult,
+                                              fusionPathSearchTiming: Option[TryFoldWorklistEngine.FusionPathSearchTiming],
                                               gobraRender: Option[TryFoldGobraAnnotationBacktranslator.BatchRenderResult] = None,
                                             ): String = {
     val insertionTarget = resolveInsertionTarget(planning.insertionAnchor)
@@ -100,6 +103,9 @@ object TryFoldPathExporter {
     val gobraSucceeded = gobraRender.map(_.succeeded).getOrElse(Vector.empty)
     val gobraFailed = gobraRender.map(_.failed).getOrElse(Vector.empty)
     val (gobraInternalTokenRejected, gobraOtherFailures) = gobraFailed.partition(isInternalTokenFailure)
+    val timingField = fusionPathSearchTiming.toVector.map { timing =>
+      "fusionGraphPathNanos" -> timing.totalGraphAndPathNanos.toString
+    }
     val payload = jsonObject(Seq(
       "taskName" -> jsonString(metadata.taskName),
       "candidateMode" -> jsonString(candidateMode.cliValue),
@@ -137,7 +143,7 @@ object TryFoldPathExporter {
       "gobraInternalTokenRejected" -> jsonArray(gobraInternalTokenRejected.map(gobraFailureToJson)),
       "gobraOtherFailureCount" -> gobraOtherFailures.size.toString,
       "gobraOtherFailures" -> jsonArray(gobraOtherFailures.map(gobraFailureToJson)),
-    ))
+    ) ++ timingField)
     prettyJson(payload)
   }
 

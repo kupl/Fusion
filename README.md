@@ -72,8 +72,8 @@ Functions with at least one fold/unfold: 199
 Functions with at least one loop invariant: 16
 Share of fold/unfold lines among total Gobra annotation lines: 17.836%
 Share of loop invariant lines among total Gobra annotation lines: 3.948%
-Share of Gobra-annotated functions/methods that contain at least one fold/unfold: 55.125%
-Fold/unfold lines divided by loop invariant lines: 4.518x
+>> Share of Gobra-annotated functions/methods that contain at least one fold/unfold: 55.125%
+>> Fold/unfold lines divided by loop invariant lines: 4.518x
 
 === Section 4 Table 1 Benchmark Features ===
 VerifiedSCION size (.go + .gobra): 135.112 kLoC
@@ -81,8 +81,9 @@ FOLDBENCH targets / files / packages: 149 / 19 / 10
 Average fold/unfold lines per FOLDBENCH target: 4.282
 
 === Section 4 Statistics ===
-Enum solved within 20 minutes: 70/149 (47.0%)
-Fusion solved within 20 minutes: 91/149 (61.1%)
+Enum solved within 20 minutes: 73/149 (49.0%)
+Fusion solved within 20 minutes: 93/149 (62.4%)
+Fusion average overhead per benchmark function: 1512.873 ms
 ```
 
 These numbers are computed from:
@@ -100,7 +101,7 @@ python src/fusion_gobra.py \
   --all-foldbench \
   --exp-list benchmark/verifiedscion_exp_list.txt \
   --mode ours \
-  --max-attempts 20 \
+  --max-attempts 50 \
   --kill-z3-on-task-start true
 ```
 

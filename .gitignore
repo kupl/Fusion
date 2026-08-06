@@ -138,10 +138,9 @@ target
 .bazel
 
 output/*
+
 !output/sanitized_experiments/
 output/sanitized_experiments/*
-!output/sanitized_experiments/session_20260624_120233_fusion_20.tar.gz
-!output/sanitized_experiments/session_20260624_210224_baseline_20.tar.gz
-!output/sanitized_experiments/session_20260625_124018_fusion_10.tar.gz
-!output/sanitized_experiments/session_20260625_210316_baseline_10.tar.gz
+!output/sanitized_experiments/*.tar.gz
 
+.venv

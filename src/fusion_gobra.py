@@ -921,6 +921,81 @@ def _safe_int(value: Any, default: int = 0) -> int:
     return value if isinstance(value, int) else default
 
 
+def _nanos_to_ms(nanos: int) -> float:
+    return round(nanos / 1_000_000.0, 3)
+
+
+def summarize_fusion_graph_path_timing(
+    path_json: Optional[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    total_graph_and_path_nanos = _safe_int(
+        path_json.get("fusionGraphPathNanos") if path_json else None
+    )
+    if total_graph_and_path_nanos <= 0:
+        return None
+
+    return {
+        "total_graph_and_path_nanos": total_graph_and_path_nanos,
+        "total_graph_and_path_ms": _nanos_to_ms(total_graph_and_path_nanos),
+    }
+
+
+def aggregate_fusion_graph_path_timings(
+    timing_summaries: Sequence[Optional[Dict[str, Any]]],
+) -> Optional[Dict[str, Any]]:
+    total_graph_and_path_nanos = 0
+    timed_attempt_count = 0
+
+    for timing in timing_summaries:
+        if not isinstance(timing, dict):
+            continue
+        total_nanos = _safe_int(timing.get("total_graph_and_path_nanos"))
+
+        total_graph_and_path_nanos += total_nanos
+        if total_nanos > 0:
+            timed_attempt_count += 1
+
+    if timed_attempt_count == 0:
+        return None
+
+    return {
+        "timed_attempt_count": timed_attempt_count,
+        "total_graph_and_path_nanos": total_graph_and_path_nanos,
+        "total_graph_and_path_ms": _nanos_to_ms(total_graph_and_path_nanos),
+    }
+
+
+def aggregate_task_fusion_graph_path_timings(
+    task_summaries: Sequence[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    total_graph_and_path_nanos = 0
+    timed_attempt_count = 0
+    timed_task_count = 0
+
+    for summary in task_summaries:
+        if not isinstance(summary, dict):
+            continue
+        timing = summary.get("fusion_graph_path_timing_totals", {})
+        if not isinstance(timing, dict):
+            continue
+
+        task_total_nanos = _safe_int(timing.get("total_graph_and_path_nanos"))
+        total_graph_and_path_nanos += task_total_nanos
+        timed_attempt_count += _safe_int(timing.get("timed_attempt_count"))
+        if task_total_nanos > 0:
+            timed_task_count += 1
+
+    if timed_task_count == 0:
+        return None
+
+    return {
+        "timed_attempt_count": timed_attempt_count,
+        "timed_task_count": timed_task_count,
+        "total_graph_and_path_nanos": total_graph_and_path_nanos,
+        "total_graph_and_path_ms": _nanos_to_ms(total_graph_and_path_nanos),
+    }
+
+
 def _top_counts(items: Dict[str, int], limit: int = 3) -> List[Tuple[str, int]]:
     return sorted(
         [(k, v) for k, v in items.items() if isinstance(v, int)],
@@ -1516,6 +1591,7 @@ def run_one_task(
             first_error = parse_first_error(path_report)
 
             is_success = detect_success(rc, stdout, stderr)
+            fusion_graph_path_timing = summarize_fusion_graph_path_timing(path_report)
             attempt_record: Dict[str, Any] = {
                 "attempt": attempt_no,
                 "state_id": item.state_id,
@@ -1538,6 +1614,8 @@ def run_one_task(
                 "children_enqueued": [],
                 "queue_size_after": None,
             }
+            if fusion_graph_path_timing is not None:
+                attempt_record["fusion_graph_path_timing"] = fusion_graph_path_timing
 
             if is_success:
                 status = "success"
@@ -1684,6 +1762,13 @@ def run_one_task(
             write_text(task.target_file, original_content)
             logger.info("[%s] restored original file", task.task_id)
 
+    fusion_graph_path_timing_totals = aggregate_fusion_graph_path_timings(
+        [
+            attempt.get("fusion_graph_path_timing", {})
+            for attempt in attempts
+            if isinstance(attempt, dict)
+        ]
+    )
     summary = {
         "task_id": task.task_id,
         "script_name": task.script_name,
@@ -1701,7 +1786,16 @@ def run_one_task(
         ),
         "attempts": attempts,
     }
+    if fusion_graph_path_timing_totals is not None:
+        summary["fusion_graph_path_timing_totals"] = fusion_graph_path_timing_totals
     json_dump(task_dir / "task_summary.json", summary)
+    if fusion_graph_path_timing_totals is not None:
+        logger.info(
+            "[%s] fusion graph/path time: total=%.3f ms across %d attempts",
+            task.task_id,
+            fusion_graph_path_timing_totals["total_graph_and_path_ms"],
+            fusion_graph_path_timing_totals["timed_attempt_count"],
+        )
     return summary
 
 
@@ -1861,6 +1955,9 @@ def main() -> int:
     success_count = sum(1 for s in summaries if s.get("status") == "success")
     fail_count = sum(1 for s in summaries if s.get("status") == "failed")
     error_count = sum(1 for s in summaries if s.get("status") == "error")
+    session_fusion_graph_path_timing_totals = aggregate_task_fusion_graph_path_timings(
+        summaries
+    )
 
     final_summary = {
         "session_dir": str(session_dir),
@@ -1870,6 +1967,10 @@ def main() -> int:
         "error_count": error_count,
         "results": summaries,
     }
+    if session_fusion_graph_path_timing_totals is not None:
+        final_summary["fusion_graph_path_timing_totals"] = (
+            session_fusion_graph_path_timing_totals
+        )
     json_dump(session_dir / "session_summary.json", final_summary)
 
     logger.info(
@@ -1879,6 +1980,13 @@ def main() -> int:
         error_count,
         len(summaries),
     )
+    if session_fusion_graph_path_timing_totals is not None:
+        logger.info(
+            "fusion graph/path totals: total=%.3f ms across %d timed attempts in %d tasks",
+            session_fusion_graph_path_timing_totals["total_graph_and_path_ms"],
+            session_fusion_graph_path_timing_totals["timed_attempt_count"],
+            session_fusion_graph_path_timing_totals["timed_task_count"],
+        )
     logger.info("session summary: %s", session_dir / "session_summary.json")
 
     return 0 if error_count == 0 else 1

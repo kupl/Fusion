@@ -40,6 +40,16 @@ object TryFoldWorklistEngine {
 
   final case class AnnotationSequence(steps: Vector[AnnotationDirective])
 
+  final case class FusionPathSearchTiming(
+                                           graphBuildNanos: Long,
+                                           endpointExtractionNanos: Long,
+                                           pathEnumerationNanos: Long,
+                                           pathFilteringNanos: Long,
+                                         ) {
+    def totalGraphAndPathNanos: Long =
+      graphBuildNanos + endpointExtractionNanos + pathEnumerationNanos + pathFilteringNanos
+  }
+
   private final case class CandidatePathEnumeration(
                                                      candidateMode: TryFoldCandidateMode.Mode,
                                                      endpoints: Option[TryFoldFailureContextExtractor.FailureEndpoints],
@@ -51,6 +61,7 @@ object TryFoldWorklistEngine {
                                                      materializationDrops: Vector[TryFoldAnnotationCandidateBuilder.MaterializationDrop],
                                                      materializationStats: TryFoldAnnotationCandidateBuilder.MaterializationStats,
                                                      insertionPlanning: TryFoldInsertionPlanner.PlanningResult,
+                                                     fusionPathSearchTiming: Option[FusionPathSearchTiming],
                                                    )
 
   def verify(rootProgram: in.Program, pkgInfo: PackageInfo, config: Config)(implicit executor: GobraExecutionContext): Future[VerifierResult] = {
@@ -63,14 +74,26 @@ object TryFoldWorklistEngine {
           case BackendVerifier.Success =>
             VerifierResult.Success
           case failure: BackendVerifier.Failure =>
+            val shouldMeasureFusionTiming =
+              config.tryFoldCandidateMode == TryFoldCandidateMode.Ours
+            val graphBuildStart =
+              if (shouldMeasureFusionTiming) Some(System.nanoTime()) else None
             val graph = buildPredicateDependencyGraph(task.program, task.tryFoldMetadata)
+            val graphBuildNanos = graphBuildStart.map(start => System.nanoTime() - start)
             maybeExportPredicateDependencyGraph(
               config = config,
               graph = graph,
               attempt = 1,
               failure = failure,
             )
-            val enumeration = enumerateCandidateAnnotationSequences(graph, failure, config, task.program, task.tryFoldMetadata)
+            val enumeration = enumerateCandidateAnnotationSequences(
+              graph = graph,
+              failure = failure,
+              config = config,
+              translatedProgram = task.program,
+              translationMetadata = task.tryFoldMetadata,
+              graphBuildNanos = graphBuildNanos,
+            )
             val renderEnvironment = buildRenderEnvironment(config)
             val symbolicStoreByLocal = TryFoldFailureContextExtractor.extractFirstStoreBindings(failure)
             val symbolicStoreEntries = TryFoldFailureContextExtractor.extractFirstStoreBindingEntries(failure)
@@ -150,6 +173,7 @@ object TryFoldWorklistEngine {
       materializationStats = enumeration.materializationStats,
       planning = enumeration.insertionPlanning,
       gobraRender = Some(gobraRender),
+      fusionPathSearchTiming = enumeration.fusionPathSearchTiming,
     )
 
   private def enumerateCandidateAnnotationSequences(
@@ -158,16 +182,23 @@ object TryFoldWorklistEngine {
                                                      config: Config,
                                                      translatedProgram: vpr.Program,
                                                      translationMetadata: Option[TryFoldTranslationMetadata],
+                                                     graphBuildNanos: Option[Long],
                                                    ): CandidatePathEnumeration = {
+    val endpointExtractionStart =
+      if (config.tryFoldCandidateMode == TryFoldCandidateMode.Ours) Some(System.nanoTime()) else None
     val endpointOpt = TryFoldFailureContextExtractor.extractFirstFailureEndpoints(failure)
       .map(augmentSourcesWithLiteralNodes(graph, _, config.tryFoldPathMaxDepth))
     val storeBindings = TryFoldFailureContextExtractor.extractFirstStoreBindings(failure)
-    val (graphPaths, filteredPaths, dynamicPathDecisions, rawSequences, materializationDrops, materializationStats) =
+    val endpointExtractionNanos = endpointExtractionStart.map(start => System.nanoTime() - start)
+    val (graphPaths, filteredPaths, dynamicPathDecisions, rawSequences, materializationDrops, materializationStats, pathEnumerationNanos, pathFilteringNanos) =
       config.tryFoldCandidateMode match {
         case TryFoldCandidateMode.Ours =>
+          val pathEnumerationStart = System.nanoTime()
           val paths = endpointOpt.toVector.flatMap { endpoints =>
             enumerateOursPaths(graph, endpoints, config.tryFoldPathMaxDepth)
           }
+          val pathEnumerationNanos = System.nanoTime() - pathEnumerationStart
+          val pathFilteringStart = System.nanoTime()
           val pathDecisions = endpointOpt.toVector.flatMap { endpoints =>
             paths.zipWithIndex.map { case (path, pathIndex) =>
               TryFoldDynamicAlternativeFilter.analyzePath(
@@ -182,6 +213,7 @@ object TryFoldWorklistEngine {
             }
           }
           val selectedPaths = pathDecisions.collect { case decision if decision.keep => decision.path }
+          val pathFilteringNanos = System.nanoTime() - pathFilteringStart
           val materializationOutcomes = endpointOpt.toVector.flatMap { endpoints =>
             selectedPaths.zipWithIndex.map { case (path, pathIndex) =>
               TryFoldAnnotationCandidateBuilder.materializeWithDiagnosticsForPath(
@@ -198,7 +230,7 @@ object TryFoldWorklistEngine {
             pathCount = selectedPaths.size,
             outcomes = materializationOutcomes,
           )
-          (paths, selectedPaths, pathDecisions, sequences, drops, stats)
+          (paths, selectedPaths, pathDecisions, sequences, drops, stats, pathEnumerationNanos, pathFilteringNanos)
 
         case TryFoldCandidateMode.Baseline =>
           val sequences = endpointOpt.toVector.flatMap(TryFoldEnumerativeBaselineCandidateBuilder.enumerate)
@@ -216,6 +248,8 @@ object TryFoldWorklistEngine {
               totalDrops = 0,
               dropReasonCounts = Map.empty,
             ),
+            0L,
+            0L,
           )
       }
     val sequences = rawSequences
@@ -239,6 +273,16 @@ object TryFoldWorklistEngine {
       materializationDrops = materializationDrops,
       materializationStats = materializationStats,
       insertionPlanning = planning,
+      fusionPathSearchTiming =
+        for {
+          graphBuild <- graphBuildNanos
+          endpointExtraction <- endpointExtractionNanos
+        } yield FusionPathSearchTiming(
+          graphBuildNanos = graphBuild,
+          endpointExtractionNanos = endpointExtraction,
+          pathEnumerationNanos = pathEnumerationNanos,
+          pathFilteringNanos = pathFilteringNanos,
+        ),
     )
   }
 

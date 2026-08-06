@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import shutil
 import tarfile
@@ -76,6 +77,7 @@ class SessionSeries:
     total_tasks: int
     success_durations_seconds: List[int]
     extracted_dir: Path
+    average_fusion_overhead_ms_per_benchmark_function: Optional[float] = None
 
 
 class ReproduceReport(TypedDict):
@@ -101,16 +103,17 @@ class Section4StatisticsEntry(TypedDict):
     solved_within_20min: int
     total_tasks: int
     success_rate_percent: float
+    average_fusion_overhead_ms_per_benchmark_function: Optional[float]
 
 
 FIGURE5_EXPERIMENT_ARCHIVES: Tuple[ExperimentArchiveSpec, ...] = (
     ExperimentArchiveSpec(
-        label="baseline attempt 20",
-        archive_path=Path("output/sanitized_experiments/session_20260624_210224_baseline_20.tar.gz"),
+        label="baseline final",
+        archive_path=Path("output/sanitized_experiments/session_20260706_153507_baseline.tar.gz"),
     ),
     ExperimentArchiveSpec(
-        label="fusion attempt 20",
-        archive_path=Path("output/sanitized_experiments/session_20260624_120233_fusion_20.tar.gz"),
+        label="fusion final",
+        archive_path=Path("output/sanitized_experiments/session_20260730_073027_fusion.tar.gz"),
     ),
 )
 
@@ -555,6 +558,38 @@ def parse_runlog_time_to_seconds(log_path: Path) -> Tuple[int, Dict[str, int], D
     return total_tasks, start_times, success_times
 
 
+def load_average_fusion_overhead_ms(extracted_dir: Path, total_tasks: int) -> Optional[float]:
+    session_summary_path = extracted_dir / "session_summary.json"
+    if not session_summary_path.exists():
+        return None
+    with session_summary_path.open("r", encoding="utf-8") as f:
+        session_summary = json.load(f)
+    results = session_summary.get("results")
+    if not isinstance(results, list) or not results:
+        return None
+
+    total_overhead_ms = 0.0
+    saw_overhead = False
+    for result in results:
+        if not isinstance(result, dict):
+            continue
+        totals = result.get("fusion_graph_path_timing_totals")
+        if not isinstance(totals, dict):
+            continue
+        value = totals.get("total_graph_and_path_ms")
+        if not isinstance(value, (int, float)):
+            continue
+        total_overhead_ms += float(value)
+        saw_overhead = True
+
+    if not saw_overhead:
+        return None
+    denominator = total_tasks if total_tasks > 0 else len(results)
+    if denominator <= 0:
+        return 0.0
+    return total_overhead_ms / denominator
+
+
 def load_session_series(spec: ExperimentArchiveSpec) -> SessionSeries:
     extracted_dir = ensure_experiment_extracted(spec)
     run_log = extracted_dir / "run.log"
@@ -569,11 +604,13 @@ def load_session_series(spec: ExperimentArchiveSpec) -> SessionSeries:
         )
     durations = sorted(success_times[task_id] - start_times[task_id] for task_id in success_times)
     mode = "fusion" if "fusion" in spec.label else "baseline"
+    average_fusion_overhead_ms = load_average_fusion_overhead_ms(extracted_dir, total_tasks)
     return SessionSeries(
         mode=mode,
         total_tasks=total_tasks,
         success_durations_seconds=durations,
         extracted_dir=extracted_dir,
+        average_fusion_overhead_ms_per_benchmark_function=average_fusion_overhead_ms,
     )
 
 
@@ -583,9 +620,7 @@ def minutes(values_seconds: Sequence[int]) -> List[float]:
 
 def filtered_durations_for_figure(series: SessionSeries) -> List[float]:
     dmins = minutes(series.success_durations_seconds)
-    if series.mode == "fusion":
-        return [value for value in dmins if value <= FIGURE5_X_AXIS_MAX_MINUTES]
-    return dmins
+    return [value for value in dmins if value <= FIGURE5_X_AXIS_MAX_MINUTES]
 
 
 def cactus_xy(durations_minutes: Sequence[float]) -> Tuple[List[float], List[int]]:
@@ -649,6 +684,9 @@ def collect_section4_statistics(series_list: Sequence[SessionSeries]) -> List[Se
                 "solved_within_20min": solved_within_budget,
                 "total_tasks": series.total_tasks,
                 "success_rate_percent": success_rate_percent,
+                "average_fusion_overhead_ms_per_benchmark_function": (
+                    series.average_fusion_overhead_ms_per_benchmark_function
+                ),
             }
         )
     return rows
@@ -931,6 +969,12 @@ def print_section4_statistics(section4_stats: Sequence[Section4StatisticsEntry])
             f"{row['solved_within_20min']}/{row['total_tasks']} "
             f"({row['success_rate_percent']:.1f}%)"
         )
+    fusion_row = next((row for row in section4_stats if row["mode"] == "fusion"), None)
+    if fusion_row is not None and fusion_row["average_fusion_overhead_ms_per_benchmark_function"] is not None:
+        print(
+            "Fusion average overhead per benchmark function: "
+            f"{fusion_row['average_fusion_overhead_ms_per_benchmark_function']:.3f} ms"
+        )
 
 
 def print_figure5_graph_section(repo_root: Path, report: ReproduceReport, series_list: Sequence[SessionSeries]) -> None:
@@ -947,8 +991,9 @@ def print_figure5_graph_section(repo_root: Path, report: ReproduceReport, series
     for series in series_list:
         dmins = filtered_durations_for_figure(series)
         avg_minutes = (sum(dmins) / len(dmins)) if dmins else 0.0
+        mode_display = "Fusion" if series.mode == "fusion" else "Enum"
         print(
-            f"Loaded {series.mode} attempt 20: "
+            f"Loaded {mode_display}: "
             f"{len(dmins)}/{series.total_tasks} solved within {FIGURE5_X_AXIS_MAX_MINUTES:.0f} min, "
             f"avg solve time {avg_minutes:.2f} min"
         )

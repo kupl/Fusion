@@ -118,12 +118,19 @@ class TryFoldPathExporterTests extends AnyFunSuite with Matchers {
           )
         },
       ),
+      fusionPathSearchTiming = Some(TryFoldWorklistEngine.FusionPathSearchTiming(
+        graphBuildNanos = 10L,
+        endpointExtractionNanos = 20L,
+        pathEnumerationNanos = 30L,
+        pathFilteringNanos = 40L,
+      )),
     )
 
     json should include ("\"graphMode\": \"ours\"")
     json should include ("\"candidateMode\": \"ours\"")
     json should include ("\"graphPathCount\": 1")
     json should include ("\"selectedPathCount\": 1")
+    json should include ("\"fusionGraphPathNanos\": 100")
     json should include ("\"selectedConcreteCandidateCount\": 1")
     json should include ("\"rawConcreteCandidateCount\": 1")
     json should include ("\"singleStepCandidateCount\": 1")
@@ -203,6 +210,7 @@ class TryFoldPathExporterTests extends AnyFunSuite with Matchers {
         insertionAnchor = planned.insertionAnchor,
         plannedSequences = Vector(planned),
       ),
+      fusionPathSearchTiming = None,
     )
 
     val compactJson = json.replaceAll("\\s+", "")
@@ -210,6 +218,7 @@ class TryFoldPathExporterTests extends AnyFunSuite with Matchers {
     compactJson should include ("\"graphPathCount\":0")
     compactJson should include ("\"graphPaths\":[]")
     compactJson should include ("\"selectedPathCount\":0")
+    compactJson should not include "\"fusionGraphPathNanos\""
     compactJson should include ("\"selectedConcreteCandidateCount\":1")
     compactJson should include ("\"singleStepCandidateCount\":1")
     compactJson should include ("\"annotationLinesWithPrefix\"")
